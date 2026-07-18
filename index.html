@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101418">
+<title>Garage Door</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<style>
+  :root {
+    --bg: #f4f5f7; --fg: #17191c; --muted: #6b7280;
+    --card: #ffffff; --accent: #2563eb; --accent-fg: #ffffff;
+    --ok: #16a34a; --warn: #d97706; --err: #dc2626;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #101418; --fg: #e7eaee; --muted: #8b93a1;
+      --card: #1a2028; --accent: #3b82f6;
+    }
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    font-family: -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--fg);
+    min-height: 100vh; min-height: 100dvh;
+    display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 1.5rem; padding: 1.5rem;
+  }
+  h1 { font-size: 1.15rem; font-weight: 600; letter-spacing: .01em; }
+  #status {
+    font-size: .9rem; color: var(--muted); display: flex;
+    align-items: center; gap: .5rem; min-height: 1.4em;
+  }
+  #status::before {
+    content: ""; width: .6em; height: .6em; border-radius: 50%;
+    background: var(--muted); flex: none;
+  }
+  #status.ok::before { background: var(--ok); }
+  #status.err::before { background: var(--err); }
+  #status.busy::before { background: var(--warn); }
+  button {
+    font: inherit; border: 0; border-radius: 1rem; cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #trigger {
+    width: min(70vw, 16rem); aspect-ratio: 1; border-radius: 50%;
+    background: var(--accent); color: var(--accent-fg);
+    font-size: 1.3rem; font-weight: 700; letter-spacing: .02em;
+    box-shadow: 0 10px 30px rgb(0 0 0 / .25);
+    transition: transform .08s ease, opacity .2s;
+  }
+  #trigger:active { transform: scale(.96); }
+  #trigger:disabled { opacity: .4; cursor: not-allowed; }
+  #connect {
+    padding: .7rem 1.4rem; background: var(--card); color: var(--fg);
+    border: 1px solid rgb(128 128 128 / .25); font-weight: 600;
+  }
+  #unsupported {
+    display: none; max-width: 28rem; text-align: center;
+    color: var(--err); font-size: .9rem; line-height: 1.5;
+  }
+</style>
+</head>
+<body>
+<h1>Garage Door</h1>
+<button id="trigger" disabled>OPEN / CLOSE</button>
+<button id="connect">Connect</button>
+<p id="status">Not connected</p>
+<p id="unsupported">This browser doesn't support Web Bluetooth.
+Use Chrome or Edge on Android/desktop, or the Bluefy browser on iPhone/iPad.</p>
+
+<script>
+const SERVICE_UUID = '06e7f430-fb22-470f-899b-845ff0d150e8';
+const CHAR_UUID    = 'e03bd511-6246-45a0-bec2-6cd29dcf636a';
+const TOKEN       = new Uint8Array([0x6F, 0x70, 0x33, 0x6E]);
+
+const $trigger = document.getElementById('trigger');
+const $connect = document.getElementById('connect');
+const $status  = document.getElementById('status');
+
+let device = null;
+let characteristic = null;
+
+function setStatus(text, cls = '') {
+  $status.textContent = text;
+  $status.className = cls;
+}
+
+if (!('bluetooth' in navigator)) {
+  document.getElementById('unsupported').style.display = 'block';
+  $connect.disabled = true;
+}
+
+async function connect() {
+  try {
+    if (!device) {
+      setStatus('Choose the device…', 'busy');
+      device = await navigator.bluetooth.requestDevice({
+        filters: [{ services: [SERVICE_UUID] }],
+      });
+      device.addEventListener('gattserverdisconnected', onDisconnected);
+    }
+    setStatus('Connecting…', 'busy');
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE_UUID);
+    characteristic = await service.getCharacteristic(CHAR_UUID);
+    setStatus(`Connected to ${device.name || 'garage-door'}`, 'ok');
+    $trigger.disabled = false;
+    $connect.hidden = true;
+  } catch (err) {
+    if (err.name !== 'NotFoundError') {  // NotFoundError = user cancelled picker
+      setStatus(`Connection failed: ${err.message}`, 'err');
+    } else {
+      setStatus('Not connected');
+    }
+    characteristic = null;
+  }
+}
+
+function onDisconnected() {
+  characteristic = null;
+  $trigger.disabled = true;
+  $connect.hidden = false;
+  setStatus('Disconnected — reconnecting…', 'busy');
+  // The ESP32 keeps advertising, so a quiet auto-reconnect usually works
+  connect();
+}
+
+async function trigger() {
+  if (!characteristic) return;
+  try {
+    $trigger.disabled = true;
+    setStatus('Sending…', 'busy');
+    await characteristic.writeValue(TOKEN);
+    setStatus('Door triggered ✓', 'ok');
+    // Guard against accidental double-taps while the relay pulses
+    setTimeout(() => { $trigger.disabled = !characteristic; }, 1200);
+  } catch (err) {
+    setStatus(`Send failed: ${err.message}`, 'err');
+    $trigger.disabled = !characteristic;
+  }
+}
+
+$connect.addEventListener('click', connect);
+$trigger.addEventListener('click', trigger);
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js');
+}
+</script>
+</body>
+</html>
