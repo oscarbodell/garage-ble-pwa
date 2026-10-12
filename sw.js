@@ -1,5 +1,5 @@
 // Cache-first service worker: the app works offline (BLE needs no internet)
-const CACHE = 'garage-pwa-v1';
+const CACHE = 'garage-pwa-v2';
 const ASSETS = ['.', 'index.html', 'manifest.webmanifest', 'icon.svg'];
 
 self.addEventListener('install', (e) => {

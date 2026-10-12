@@ -70,17 +70,44 @@
 <p id="unsupported">This browser doesn't support Web Bluetooth.
 Use Chrome or Edge on Android/desktop, or the Bluefy browser on iPhone/iPad.</p>
 
+<button id="secretBtn">Change secret</button>
+
 <script>
 const SERVICE_UUID = '06e7f430-fb22-470f-899b-845ff0d150e8';
+const NONCE_UUID   = '3f728581-6247-4bec-9cee-1e63c775944b';
 const CHAR_UUID    = 'e03bd511-6246-45a0-bec2-6cd29dcf636a';
-const TOKEN       = new Uint8Array([0x6F, 0x70, 0x33, 0x6E]);
+const SECRET_KEY   = 'garage-secret';
 
 const $trigger = document.getElementById('trigger');
 const $connect = document.getElementById('connect');
 const $status  = document.getElementById('status');
+const $secretBtn = document.getElementById('secretBtn');
+$secretBtn.style.cssText =
+  'background:none;color:var(--muted);font-size:.8rem;text-decoration:underline;';
 
 let device = null;
 let characteristic = null;
+let nonceChar = null;
+
+function getSecret(forceAsk = false) {
+  let secret = localStorage.getItem(SECRET_KEY);
+  if (!secret || forceAsk) {
+    secret = prompt('Enter the garage secret (one-time setup for this phone):');
+    if (secret) localStorage.setItem(SECRET_KEY, secret.trim().normalize('NFC'));
+  }
+  return localStorage.getItem(SECRET_KEY);
+}
+
+$secretBtn.addEventListener('click', () => getSecret(true));
+
+// HMAC-SHA256(secret, nonce) — the secret itself never leaves the phone
+async function hmac(secret, nonceBuf) {
+  const key = await crypto.subtle.importKey(
+    'raw', new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, nonceBuf);
+  return new Uint8Array(sig);
+}
 
 function setStatus(text, cls = '') {
   $status.textContent = text;
@@ -105,6 +132,7 @@ async function connect() {
     const server = await device.gatt.connect();
     const service = await server.getPrimaryService(SERVICE_UUID);
     characteristic = await service.getCharacteristic(CHAR_UUID);
+    nonceChar = await service.getCharacteristic(NONCE_UUID);
     setStatus(`Connected to ${device.name || 'garage-door'}`, 'ok');
     $trigger.disabled = false;
     $connect.hidden = true;
@@ -128,11 +156,14 @@ function onDisconnected() {
 }
 
 async function trigger() {
-  if (!characteristic) return;
+  if (!characteristic || !nonceChar) return;
+  const secret = getSecret();
+  if (!secret) { setStatus('No secret set', 'err'); return; }
   try {
     $trigger.disabled = true;
     setStatus('Sending…', 'busy');
-    await characteristic.writeValue(TOKEN);
+    const nonce = await nonceChar.readValue();
+    await characteristic.writeValue(await hmac(secret, nonce.buffer));
     setStatus('Door triggered ✓', 'ok');
     // Guard against accidental double-taps while the relay pulses
     setTimeout(() => { $trigger.disabled = !characteristic; }, 1200);
